@@ -1,6 +1,6 @@
 [project]
 name = "wrolpi-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP server that lets an LLM search and read a WROLPi's offline library."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -10,6 +10,8 @@ dependencies = [
     "mcp[cli]>=2.0.0",
     "httpx>=0.27.0",
     "beautifulsoup4>=4.12.0",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
 ]
 keywords = ["wrolpi", "mcp", "model-context-protocol", "offline", "library"]
 classifiers = [

@@ -16,3 +16,21 @@ CONNECT_TIMEOUT = 10.0
 
 # Default number of results a search tool returns.
 DEFAULT_LIMIT = 10
+
+# How MCP clients reach this server: "stdio" (the client launches it) or "http" (it runs as a service, for
+# example on the WROLPi itself, and clients connect to http://<host>:<port>/mcp).
+TRANSPORT = os.environ.get('WROLPI_MCP_TRANSPORT', 'stdio')
+HTTP_HOST = os.environ.get('WROLPI_MCP_HOST', '127.0.0.1')
+HTTP_PORT = int(os.environ.get('WROLPI_MCP_PORT', '9089'))
+HTTP_PATH = '/mcp'
+
+# Host header values the HTTP transport accepts (comma separated, "host:port" or "host:*").  Empty accepts any
+# Host: a WROLPi is reached by IP, hostname, or localhost, and its LAN is trusted.
+ALLOWED_HOSTS = [i.strip() for i in os.environ.get('WROLPI_MCP_ALLOWED_HOSTS', '').split(',') if i.strip()]
+
+# Over HTTP, links are built from the address the client used to reach this server, so each client gets links
+# it can open.  WROLPI_LINK_URL fixes them to one base URL instead.
+LINK_URL = os.environ.get('WROLPI_LINK_URL', '').rstrip('/') or None
+# The WROLPi web app's HTTPS port, used for links when a client connects over plain HTTP (whose port is the
+# MCP's, not the web app's).
+LINK_HTTPS_PORT = int(os.environ.get('WROLPI_LINK_HTTPS_PORT', '443'))

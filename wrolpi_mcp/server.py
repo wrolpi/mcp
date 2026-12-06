@@ -2,6 +2,7 @@
 
 Every tool calls the WROLPi's public HTTP API (the same endpoints the WROLPi web app uses), rendered
 as compact text with a WROLPi link on every item.  All tools only read, except upgrade_wrolpi."""
+import argparse
 import functools
 import json
 import logging
@@ -10,12 +11,14 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 
 import httpx
+import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from wrolpi_mcp import render
 from wrolpi_mcp.client import api_get, api_get_text, api_post
-from wrolpi_mcp.config import API_BASE_URL, DEFAULT_LIMIT, TIMEOUT
+from wrolpi_mcp.config import API_BASE_URL, DEFAULT_LIMIT, HTTP_HOST, HTTP_PATH, HTTP_PORT, TIMEOUT, TRANSPORT
+from wrolpi_mcp.http_app import build_app
 from wrolpi_mcp.render import absolute_link, page_text
 
 # All logging must go to stderr: stdout is the MCP stdio transport.
@@ -884,8 +887,20 @@ async def get_upgrade_status(lines: int = UPGRADE_LOG_LINES) -> str:
     return '\n'.join(parts)
 
 
-def main():
-    mcp.run(transport='stdio')
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(prog='wrolpi-mcp', description='MCP server for a WROLPi library.')
+    parser.add_argument('--transport', choices=('stdio', 'http'), default=TRANSPORT,
+                        help='stdio: the MCP client launches this server.  http: serve clients over the network '
+                             f'at http://HOST:PORT{HTTP_PATH} (default: WROLPI_MCP_TRANSPORT or stdio)')
+    parser.add_argument('--host', default=HTTP_HOST, help='http address to listen on (default: %(default)s)')
+    parser.add_argument('--port', type=int, default=HTTP_PORT, help='http port to listen on (default: %(default)s)')
+    args = parser.parse_args(argv)
+
+    if args.transport == 'http':
+        logger.info(f'Serving WROLPi {API_BASE_URL} at http://{args.host}:{args.port}{HTTP_PATH}')
+        uvicorn.run(build_app(mcp), host=args.host, port=args.port, log_level='info', proxy_headers=False)
+    else:
+        mcp.run(transport='stdio')
 
 
 if __name__ == '__main__':
