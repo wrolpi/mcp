@@ -3,12 +3,13 @@
 Results are flat and short: an ID, a WROLPi link, and only the fields a model needs to choose
 or cite an item.  Links are absolute (prefixed with the WROLPi base URL) so the model can hand
 them straight to the user."""
+from contextvars import ContextVar
 from typing import Optional
 from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
-from wrolpi_mcp.config import API_BASE_URL
+from wrolpi_mcp.config import API_BASE_URL, LINK_URL
 
 # Big content (captions, page text, zim entries, plain files) is returned at most this many
 # characters at a time; the reading tools take an offset to continue.
@@ -26,8 +27,17 @@ def encode_media_path(path: str) -> str:
     return '/'.join(quote(i, safe='') for i in str(path).split('/'))
 
 
+# The WROLPi base URL as the client of the current HTTP request sees it (set by wrolpi_mcp.http); unset over
+# stdio, where links use API_BASE_URL.
+REQUEST_LINK_BASE: ContextVar[Optional[str]] = ContextVar('request_link_base', default=None)
+
+
+def link_base() -> str:
+    return LINK_URL or REQUEST_LINK_BASE.get() or API_BASE_URL
+
+
 def absolute_link(relative: Optional[str]) -> Optional[str]:
-    return f'{API_BASE_URL}{relative}' if relative else None
+    return f'{link_base()}{relative}' if relative else None
 
 
 def media_url(path: str) -> str:

@@ -5,8 +5,40 @@ any MCP client) search and read the contents of your [WROLPi](https://wrolpi.org
 captions, archived web pages, ebooks and documents, Zim encyclopedias, maps, tags, inventories, and
 the download queue.
 
-Every tool only reads, except `upgrade_wrolpi`, which your MCP client asks you to approve. The server
-runs on your computer, not on the WROLPi, and talks to the WROLPi's normal HTTP API over your network. Every result carries a link back into the WROLPi web app.
+Every tool only reads, except `upgrade_wrolpi`, which your MCP client asks you to approve. Every result
+carries a link back into the WROLPi web app.
+
+There are two ways to use it:
+
+* **Connect to the MCP built into your WROLPi** (nothing to install): newer WROLPis run this server as
+  the `wrolpi-mcp` service. Point your MCP client at its URL; see [Connect by URL](#connect-by-url).
+* **Run it on your computer** (below): your MCP client launches it, and it talks to the WROLPi's normal
+  HTTP API over your network.
+
+## Connect by URL
+
+A WROLPi running the `wrolpi-mcp` service (see the Controller's Services list) serves the MCP at:
+
+* `http://<wrolpi>:8089/mcp` — plain HTTP; works with every client.
+* `https://<wrolpi>/mcp` — HTTPS (`https://<wrolpi>:8443/mcp` on a Docker WROLPi); the client must trust
+  the WROLPi's certificate.
+
+Use the same address you use in a browser (`wrolpi.local`, an IP, or `localhost` on the WROLPi itself):
+links in the results point at that address.
+
+```bash
+claude mcp add --transport http wrolpi http://wrolpi.local:8089/mcp
+```
+
+Clients configured with JSON (Claude Desktop, LM Studio, Cursor):
+
+```json
+{
+  "mcpServers": {
+    "wrolpi": {"url": "http://wrolpi.local:8089/mcp"}
+  }
+}
+```
 
 ## Requirements
 
@@ -105,6 +137,23 @@ Notes:
 * LM Studio is a GUI app and may not see the `PATH` of your shell. If the server fails to start with
   a "command not found" error, put the full path to `wrolpi-mcp` in `command` (`which wrolpi-mcp` on
   macOS/Linux, `where wrolpi-mcp` on Windows).
+
+## Run as an HTTP service
+
+`wrolpi-mcp --transport http` serves MCP clients over the network at `http://<host>:<port>/mcp`
+instead of being launched by one. This is how a WROLPi runs it (on `127.0.0.1:9089`, behind its Caddy):
+
+| Variable / option | Default | Meaning |
+|---|---|---|
+| `--transport` / `WROLPI_MCP_TRANSPORT` | `stdio` | `http` to serve over the network. |
+| `--host` / `WROLPI_MCP_HOST` | `127.0.0.1` | Address to listen on. |
+| `--port` / `WROLPI_MCP_PORT` | `9089` | Port to listen on. |
+| `WROLPI_LINK_HTTPS_PORT` | `443` | The WROLPi web app's HTTPS port, for links given to clients that connected over plain HTTP. |
+| `WROLPI_LINK_URL` | (unset) | Use this base URL for every link, instead of the address each client connected to. |
+| `WROLPI_MCP_ALLOWED_HOSTS` | (any) | Comma-separated `Host` values to accept (`wrolpi.local:*`); unset accepts any. |
+
+Links are `https://` at the address the client used: `X-Forwarded-Host` and `X-Forwarded-Proto` from a
+reverse proxy are honored, so put it behind a proxy that sets them (Caddy does by default).
 
 ## Tools
 
