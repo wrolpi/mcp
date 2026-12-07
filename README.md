@@ -20,17 +20,30 @@ There are two ways to use it:
 A WROLPi running the `wrolpi-mcp` service (see the Controller's Services list) serves the MCP at:
 
 * `http://<wrolpi>:8089/mcp` — plain HTTP; works with every client.
-* `https://<wrolpi>/mcp` — HTTPS (`https://<wrolpi>:8443/mcp` on a Docker WROLPi); the client must trust
-  the WROLPi's certificate.
+* `https://<wrolpi>/mcp` — HTTPS (`https://<wrolpi>:8443/mcp` on a Docker WROLPi). The computer running the
+  client must trust the WROLPi's Root CA, and the client must use the computer's trusted certificates: Unsloth
+  Studio does on macOS and Windows, Claude Code does not. Use the plain HTTP address otherwise.
 
 Use the same address you use in a browser (`wrolpi.local`, an IP, or `localhost` on the WROLPi itself):
 links in the results point at that address.
+
+Claude Code:
 
 ```bash
 claude mcp add --transport http wrolpi http://wrolpi.local:8089/mcp
 ```
 
-Clients configured with JSON (Claude Desktop, LM Studio, Cursor):
+or, in a project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "wrolpi": {"type": "http", "url": "http://wrolpi.local:8089/mcp"}
+  }
+}
+```
+
+LM Studio (`mcp.json`, see [LM Studio](#lm-studio) below for where it is):
 
 ```json
 {
@@ -39,6 +52,10 @@ Clients configured with JSON (Claude Desktop, LM Studio, Cursor):
   }
 }
 ```
+
+Unsloth Studio: add an MCP server in its settings with one of the addresses above.
+
+A client that can only start a program connects by running this server on your computer instead; see below.
 
 ## Requirements
 
