@@ -1,13 +1,15 @@
 """The streamable HTTP transport: serves the MCP at http://<host>:<port>/mcp so it can run as a service (for
 example on the WROLPi itself) that any MCP client on the network connects to by URL."""
+import contextlib
 from typing import Optional
 from urllib.parse import urlsplit
 
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from wrolpi_mcp import render
-from wrolpi_mcp.config import ALLOWED_HOSTS, HTTP_PATH, LINK_HTTPS_PORT
+from wrolpi_mcp.config import ALLOWED_HOSTS, LINK_HTTPS_PORT
 
 
 def link_base_from_headers(headers: dict[str, str]) -> Optional[str]:
@@ -64,13 +66,20 @@ def transport_security() -> TransportSecuritySettings:
                                      allowed_origins=origins)
 
 
-def build_app(mcp) -> ASGIApp:
-    """The ASGI app serving `mcp` at HTTP_PATH.  Stateless with JSON responses: no sessions to lose when the
-    service restarts, and any number of clients at once."""
-    app = mcp.streamable_http_app(
-        streamable_http_path=HTTP_PATH,
-        json_response=True,
-        stateless_http=True,
-        transport_security=transport_security(),
-    )
+def build_app(servers: dict) -> ASGIApp:
+    """One ASGI app serving each MCP server at its path ({path: server}).  Stateless with JSON responses: no
+    sessions to lose when the service restarts, and any number of clients at once."""
+    apps = [server.streamable_http_app(streamable_http_path=path, json_response=True, stateless_http=True,
+                                       transport_security=transport_security())
+            for path, server in servers.items()]
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        # Each server's session manager.
+        async with contextlib.AsyncExitStack() as stack:
+            for i in apps:
+                await stack.enter_async_context(i.router.lifespan_context(i))
+            yield
+
+    app = Starlette(routes=[route for i in apps for route in i.routes], lifespan=lifespan)
     return LinkBaseMiddleware(app)

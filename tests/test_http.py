@@ -9,15 +9,15 @@ import pytest
 from wrolpi_mcp import http_app, render, server
 from wrolpi_mcp.config import API_BASE_URL
 
-from .conftest import ARCHIVE_FG, VIDEO_FG, json_route
+from .conftest import ARCHIVE_FG, REPO, VIDEO_FG, json_route
 
 MCP_HEADERS = {'Accept': 'application/json, text/event-stream', 'Content-Type': 'application/json'}
 
 
 @contextlib.asynccontextmanager
 async def mcp_client():
-    """An httpx client posting to a freshly built HTTP app, with its lifespan (the session manager) running."""
-    app = http_app.build_app(server.mcp)
+    """An httpx client posting to a freshly built HTTP app, with its lifespan (the session managers) running."""
+    app = http_app.build_app(server.HTTP_SERVERS)
     inner = app.app
     async with inner.router.lifespan_context(inner):
         transport = httpx.ASGITransport(app=app)
@@ -25,15 +25,16 @@ async def mcp_client():
             yield client
 
 
-async def rpc(client: httpx.AsyncClient, method: str, params: dict | None = None, headers: dict | None = None):
+async def rpc(client: httpx.AsyncClient, method: str, params: dict | None = None, headers: dict | None = None,
+              path: str = '/mcp'):
     body = {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params or {}}
-    resp = await client.post('/mcp', json=body, headers={**MCP_HEADERS, **(headers or {})})
+    resp = await client.post(path, json=body, headers={**MCP_HEADERS, **(headers or {})})
     assert resp.status_code == 200, resp.text
     return resp.json()
 
 
-async def call_tool(client, name: str, arguments: dict, headers: dict) -> str:
-    result = await rpc(client, 'tools/call', {'name': name, 'arguments': arguments}, headers)
+async def call_tool(client, name: str, arguments: dict, headers: dict, path: str = '/mcp') -> str:
+    result = await rpc(client, 'tools/call', {'name': name, 'arguments': arguments}, headers, path)
     return result['result']['content'][0]['text']
 
 
@@ -121,3 +122,28 @@ def test_link_base_from_headers_bad_host():
     assert http_app.link_base_from_headers({}) is None
     assert http_app.link_base_from_headers({'host': ''}) is None
     assert http_app.link_base_from_headers({'host': 'bad:port:x'}) is None
+
+
+async def test_repos_path_offers_only_the_repo_tools(api):
+    """/mcp/repos is for small models: only the four repo tools.  /mcp has every tool, those four included."""
+    repo_tools = {'list_repos', 'browse_repo', 'read_repo_file', 'search_repo'}
+    async with mcp_client() as client:
+        init = await rpc(client, 'initialize', {
+            'protocolVersion': '2025-06-18', 'capabilities': {},
+            'clientInfo': {'name': 'test', 'version': '1'},
+        }, {'Host': 'wrolpi.local'}, '/mcp/repos')
+        assert init['result']['serverInfo']['name'] == 'WROLPi Repos'
+        assert 'git repositories' in init['result']['instructions']
+
+        small = await rpc(client, 'tools/list', headers={'Host': 'wrolpi.local'}, path='/mcp/repos')
+        assert {i['name'] for i in small['result']['tools']} == repo_tools
+        full = await rpc(client, 'tools/list', headers={'Host': 'wrolpi.local'})
+        assert repo_tools < {i['name'] for i in full['result']['tools']}
+        assert len(full['result']['tools']) == len(await server.mcp.list_tools())
+
+
+async def test_repos_path_links_follow_client_address(api):
+    json_route(api, 'GET', '/api/repos/', {'repos': [REPO]})
+    async with mcp_client() as client:
+        text = await call_tool(client, 'list_repos', {}, {'Host': '192.0.2.10:8089'}, '/mcp/repos')
+    assert 'LINK: https://192.0.2.10/repos/5' in text

@@ -26,6 +26,7 @@ async def test_tool_set():
         'get_statistics', 'get_inventory', 'get_status',
         'get_database_schema', 'query_database',
         'upgrade_wrolpi', 'get_upgrade_status',
+        'list_repos', 'browse_repo', 'read_repo_file', 'search_repo',
     }
     # Only the upgrade changes the WROLPi, so MCP clients ask before running it.
     assert {i.name for i in tools if not i.annotations.read_only_hint} == {'upgrade_wrolpi'}

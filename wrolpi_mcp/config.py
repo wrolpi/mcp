@@ -23,6 +23,10 @@ TRANSPORT = os.environ.get('WROLPI_MCP_TRANSPORT', 'stdio')
 HTTP_HOST = os.environ.get('WROLPI_MCP_HOST', '127.0.0.1')
 HTTP_PORT = int(os.environ.get('WROLPI_MCP_PORT', '9089'))
 HTTP_PATH = '/mcp'
+# Only the repo tools, for small models.
+REPOS_HTTP_PATH = '/mcp/repos'
+# Which tools stdio offers: "all", or only "repos".
+TOOLS = os.environ.get('WROLPI_MCP_TOOLS', 'all')
 
 # Host header values the HTTP transport accepts (comma separated, "host:port" or "host:*").  Empty accepts any
 # Host: a WROLPi is reached by IP, hostname, or localhost, and its LAN is trusted.
