@@ -142,3 +142,22 @@ async def test_browse_repo_suggests_a_useful_file(api):
     text = await server.browse_repo('rain-tools')
     assert text.endswith('Next: read_repo_file(repo="rain-tools", path="setup.py") to read a file, or browse_repo '
                          'with a folder\'s path to open it.')
+
+
+async def test_search_repo_reports_repos_not_searched(api):
+    """A WROLPi stops searching many repos before its request times out; the model is told to name a repo."""
+    json_route(api, 'POST', '/api/repos/grep', {'matches': [], 'truncated': True, 'searched': 26, 'total': 94})
+    text = await server.search_repo('zzz')
+    assert text == ('No "zzz" in the first 26 of 94 repos; the search stopped before the rest. Name a repo to search '
+                    'all of it: search_repo(query="zzz", repo="<name>"). Use list_repos to find the repo.')
+
+    json_route(api, 'POST', '/api/repos/grep', {'matches': [
+        {'repo_id': 5, 'repo_name': 'rain-tools', 'path': 'a.py', 'line': 3, 'text': 'zzz'},
+    ], 'truncated': True, 'searched': 1, 'total': 94})
+    text = await server.search_repo('zzz')
+    assert text.startswith('1 match(es) for "zzz" in 1 of 94 repos:')
+    assert '(More matches may exist: 93 repos were not searched. Use more specific words, or name a repo.)' in text
+
+    json_route(api, 'POST', '/api/repos/grep', {'matches': [], 'truncated': False, 'searched': 94, 'total': 94})
+    assert await server.search_repo('zzz') == \
+           'No "zzz" in 94 repo(s). Try fewer or different words; the search is plain text.'
