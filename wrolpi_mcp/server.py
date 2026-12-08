@@ -15,9 +15,10 @@ import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from wrolpi_mcp import render
+from wrolpi_mcp import render, repos
 from wrolpi_mcp.client import api_get, api_get_text, api_post
-from wrolpi_mcp.config import API_BASE_URL, DEFAULT_LIMIT, HTTP_HOST, HTTP_PATH, HTTP_PORT, TIMEOUT, TRANSPORT
+from wrolpi_mcp.config import API_BASE_URL, DEFAULT_LIMIT, HTTP_HOST, HTTP_PATH, HTTP_PORT, REPOS_HTTP_PATH, \
+    TIMEOUT, TOOLS, TRANSPORT
 from wrolpi_mcp.http_app import build_app
 from wrolpi_mcp.render import absolute_link, page_text
 
@@ -41,6 +42,18 @@ mcp = MCPServer(
         'IMPORTANT: When presenting results to the user, ALWAYS include the "LINK" for every '
         'item. Never use the "Source URL"; only use the local WROLPi LINK. '
         'When calling tools, use the top-level ID (FileGroup ID).'
+    ),
+)
+
+# Only the repo tools, for small models, which do worse the more tools they are offered.
+repos_mcp = MCPServer(
+    'WROLPi Repos',
+    version=__version__,
+    instructions=(
+        'This WROLPi keeps offline copies of git repositories (source code). '
+        'Find a repo with list_repos, see its files with browse_repo, find text in files with search_repo, '
+        'and read a file with read_repo_file. Name repos by their name. '
+        'IMPORTANT: When presenting results to the user, ALWAYS include the "LINK".'
     ),
 )
 
@@ -85,11 +98,11 @@ def _describe_failure(e: Exception) -> str | None:
     return None
 
 
-def tool(fn=None, *, annotations: ToolAnnotations = READ_ONLY):
-    """Register an MCP tool (read-only unless `annotations` says otherwise) whose WROLPi failures come back as
-    plain text the model can act on."""
+def tool(fn=None, *, annotations: ToolAnnotations = READ_ONLY, servers: tuple = None):
+    """Register an MCP tool (read-only unless `annotations` says otherwise) on `servers` (the full server unless
+    given), whose WROLPi failures come back as plain text the model can act on."""
     if fn is None:
-        return functools.partial(tool, annotations=annotations)
+        return functools.partial(tool, annotations=annotations, servers=servers)
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
@@ -102,7 +115,9 @@ def tool(fn=None, *, annotations: ToolAnnotations = READ_ONLY):
             logger.warning(f'{fn.__name__} failed: {type(e).__name__}: {e}')
             return described
 
-    return mcp.tool(annotations=annotations)(wrapper)
+    for server in servers or (mcp,):
+        server.tool(annotations=annotations)(wrapper)
+    return wrapper
 
 # The maximum results any WROLPi search endpoint accepts.
 MAX_LIMIT = 100
@@ -887,6 +902,13 @@ async def get_upgrade_status(lines: int = UPGRADE_LOG_LINES) -> str:
     return '\n'.join(parts)
 
 
+# The repo tools are on the full server too.
+list_repos, browse_repo, read_repo_file, search_repo = (tool(fn, servers=(mcp, repos_mcp)) for fn in repos.REPO_TOOLS)
+
+# The servers by their HTTP path.
+HTTP_SERVERS = {HTTP_PATH: mcp, REPOS_HTTP_PATH: repos_mcp}
+
+
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(prog='wrolpi-mcp', description='MCP server for a WROLPi library.')
     parser.add_argument('--transport', choices=('stdio', 'http'), default=TRANSPORT,
@@ -894,13 +916,17 @@ def main(argv: list[str] | None = None):
                              f'at http://HOST:PORT{HTTP_PATH} (default: WROLPI_MCP_TRANSPORT or stdio)')
     parser.add_argument('--host', default=HTTP_HOST, help='http address to listen on (default: %(default)s)')
     parser.add_argument('--port', type=int, default=HTTP_PORT, help='http port to listen on (default: %(default)s)')
+    parser.add_argument('--tools', choices=('all', 'repos'), default=TOOLS,
+                        help='stdio: offer every tool, or only the repo tools (for small models).  http serves both: '
+                             f'{HTTP_PATH} and {REPOS_HTTP_PATH} (default: WROLPI_MCP_TOOLS or all)')
     args = parser.parse_args(argv)
 
     if args.transport == 'http':
-        logger.info(f'Serving WROLPi {API_BASE_URL} at http://{args.host}:{args.port}{HTTP_PATH}')
-        uvicorn.run(build_app(mcp), host=args.host, port=args.port, log_level='info', proxy_headers=False)
+        logger.info(f'Serving WROLPi {API_BASE_URL} at http://{args.host}:{args.port}{HTTP_PATH} '
+                    f'(repo tools only: {REPOS_HTTP_PATH})')
+        uvicorn.run(build_app(HTTP_SERVERS), host=args.host, port=args.port, log_level='info', proxy_headers=False)
     else:
-        mcp.run(transport='stdio')
+        (repos_mcp if args.tools == 'repos' else mcp).run(transport='stdio')
 
 
 if __name__ == '__main__':

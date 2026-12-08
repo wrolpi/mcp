@@ -32,6 +32,16 @@ EPUB_FG = {
     'primary_path': 'books/An Ebook/An Ebook.epub', 'size': 10, 'tags': [],
 }
 
+REPO = {
+    'id': 5, 'name': 'rain-tools', 'description': 'Tools for collecting rain water', 'directory': 'repos/rain-tools',
+    'url': 'https://github.com/example/rain-tools.git', 'head_date': '2024-05-01T12:00:00+00:00',
+    'readme_path': 'README.md',
+}
+OTHER_REPO = {
+    'id': 6, 'name': 'maps', 'description': None, 'directory': 'repos/maps', 'url': 'https://github.com/other/maps',
+    'head_date': None, 'readme_path': None,
+}
+
 
 @pytest.fixture
 def api():

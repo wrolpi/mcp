@@ -55,6 +55,12 @@ LM Studio (`mcp.json`, see [LM Studio](#lm-studio) below for where it is):
 
 Unsloth Studio: add an MCP server in its settings with one of the addresses above.
 
+### Small local models: `/mcp/repos`
+
+Small models do worse the more tools they are offered. `http://<wrolpi>:8089/mcp/repos` (or
+`https://<wrolpi>/mcp/repos`) offers only the four [repo tools](#repos), so a small model can find a repo,
+browse it, search its code, and read its files.
+
 A client that can only start a program connects by running this server on your computer instead; see below.
 
 ## Requirements
@@ -165,6 +171,7 @@ instead of being launched by one. This is how a WROLPi runs it (on `127.0.0.1:90
 | `--transport` / `WROLPI_MCP_TRANSPORT` | `stdio` | `http` to serve over the network. |
 | `--host` / `WROLPI_MCP_HOST` | `127.0.0.1` | Address to listen on. |
 | `--port` / `WROLPI_MCP_PORT` | `9089` | Port to listen on. |
+| `--tools` / `WROLPI_MCP_TOOLS` | `all` | stdio: `repos` offers only the repo tools. HTTP always serves every tool at `/mcp` and the repo tools at `/mcp/repos`. |
 | `WROLPI_LINK_HTTPS_PORT` | `443` | The WROLPi web app's HTTPS port, for links given to clients that connected over plain HTTP. |
 | `WROLPI_LINK_URL` | (unset) | Use this base URL for every link, instead of the address each client connected to. |
 | `WROLPI_MCP_ALLOWED_HOSTS` | (any) | Comma-separated `Host` values to accept (`wrolpi.local:*`); unset accepts any. |
@@ -189,6 +196,21 @@ reverse proxy are honored, so put it behind a proxy that sets them (Caddy does b
 | `get_statistics`, `get_status` | Library statistics and system status. |
 | `upgrade_wrolpi`, `get_upgrade_status` | Upgrade the WROLPi to a git branch (`release`, `master`, ...) and follow the upgrade's log. Not for Docker. |
 | `get_database_schema`, `query_database` | Read-only SQL against the WROLPi's database. Off unless enabled on the WROLPi (below). |
+| `list_repos`, `browse_repo`, `read_repo_file`, `search_repo` | The WROLPi's git repos: see [Repos](#repos). |
+
+### Repos
+
+The WROLPi keeps offline copies of git repositories. These four tools are made for small models: a repo is
+named by its name (or `owner/name`), results are short, and each ends with the next call to make.
+
+| Tool | What it does |
+|---|---|
+| `list_repos` | The repos, or those whose name or README matches a query. |
+| `browse_repo` | One folder of a repo, and the start of its README. |
+| `read_repo_file` | A text file with line numbers, 150 lines at a time (`start_line` for the next page). |
+| `search_repo` | Find text in the files of every repo, or one repo (plain text, case ignored). Needs a WROLPi with `POST /api/repos/grep`. |
+
+They are also served alone at `/mcp/repos` (HTTP), or with `--tools repos` (`WROLPI_MCP_TOOLS=repos`) over stdio.
 
 ### Upgrades
 
