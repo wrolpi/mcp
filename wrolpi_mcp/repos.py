@@ -233,12 +233,22 @@ async def search_repo(query: str, repo: str = '') -> str:
             return 'This WROLPi cannot search inside repos; upgrade it.  Use browse_repo and read_repo_file instead.'
         raise
 
-    matches, searched = data.get('matches') or [], data.get('searched', 0)
+    matches, searched, total = data.get('matches') or [], data.get('searched', 0), data.get('total')
+    # Repos the WROLPi did not reach: it stops at the match limit, or before its request would time out.
+    unsearched = total - searched if total is not None and total > searched else 0
     if not matches:
+        if unsearched:
+            return (f'No "{query}" in the first {searched} of {total} repos; the search stopped before the rest. '
+                    f'Name a repo to search all of it: search_repo(query="{query}", repo="<name>"). '
+                    f'Use list_repos to find the repo.')
         return f'No "{query}" in {searched} repo(s). Try fewer or different words; the search is plain text.'
-    lines = [f'{len(matches)} match(es) for "{query}" in {searched} repo(s):']
+    coverage = f'{searched} of {total} repos' if unsearched else f'{searched} repo(s)'
+    lines = [f'{len(matches)} match(es) for "{query}" in {coverage}:']
     lines.extend(f'{i["repo_name"]}  {i["path"]}:{i["line"]}: {i["text"]}' for i in matches)
-    if data.get('truncated'):
+    if unsearched:
+        lines.append(f'(More matches may exist: {unsearched} repos were not searched. Use more specific words, or name '
+                     f'a repo.)')
+    elif data.get('truncated'):
         lines.append('(More matches not shown: use more specific words, or name a repo.)')
     first = matches[0]
     lines.append(f'\nNext: read around a match with read_repo_file(repo="{first["repo_name"]}", '
