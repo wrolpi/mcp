@@ -130,3 +130,15 @@ async def test_repo_tool_failures_are_described(api):
     """WROLPi failures come back as text the model can act on, as with every other tool."""
     api.get('/api/repos/').mock(side_effect=httpx.ConnectError('refused'))
     assert 'Could not reach the WROLPi' in await server.list_repos()
+
+
+async def test_browse_repo_suggests_a_useful_file(api):
+    """Without a README, the next step names the first file that is not hidden."""
+    repos_route(api)
+    json_route(api, 'GET', '/api/repos/5/tree', {'path': '', 'readme_path': None, 'entries': [
+        {'name': '.coveragerc', 'path': '.coveragerc', 'is_dir': False, 'size': 90},
+        {'name': 'setup.py', 'path': 'setup.py', 'is_dir': False, 'size': 300},
+    ]})
+    text = await server.browse_repo('rain-tools')
+    assert text.endswith('Next: read_repo_file(repo="rain-tools", path="setup.py") to read a file, or browse_repo '
+                         'with a folder\'s path to open it.')

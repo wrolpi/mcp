@@ -148,7 +148,10 @@ async def browse_repo(repo: str, path: str = '') -> str:
         if len(readme_lines) > README_LINES:
             lines.append(f'(read_repo_file(repo="{found["name"]}", path="{readme}") for the rest)')
 
-    example = next((e['path'] for e in entries if not e.get('is_dir')), 'path/to/file')
+    # The file to suggest reading next: the README, else the first file that is not hidden (e.g. not .gitignore).
+    files = [e['path'] for e in entries if not e.get('is_dir')]
+    example = tree.get('readme_path') or next((i for i in files if not i.rsplit('/', 1)[-1].startswith('.')),
+                                              files[0] if files else 'path/to/file')
     lines.append(f'\nNext: read_repo_file(repo="{found["name"]}", path="{example}") to read a file, or '
                  f'browse_repo with a folder\'s path to open it.')
     return '\n'.join(lines)
