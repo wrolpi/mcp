@@ -185,7 +185,7 @@ reverse proxy are honored, so put it behind a proxy that sets them (Caddy does b
 |---|---|
 | `search_files` | Search videos, archived pages and documents in one call. Filter by kind, channel, domain, author, subject, or tags. `deep=true` also searches captions and page text. |
 | `get_file` | Details of one item by its ID. |
-| `read_content` | A video's captions or comments, or an archived page's text. |
+| `read_content` | A video's captions or comments, an archived page's text, or the text of a document or ebook: a long PDF or EPUB is read a few pages or chapters at a time, and can be searched inside. |
 | `search_zim`, `get_zim_entry`, `list_zim_files` | Search and read Zim encyclopedias (Wikipedia, Wiktionary, ...). |
 | `list_collections` | Video channels, archived domains, and playlists. |
 | `list_tags` | Every tag with its usage counts. |

@@ -107,6 +107,7 @@ async def test_get_file_tries_each_kind(api):
 
 async def test_get_file_doc_and_missing(api):
     docs = json_route(api, 'GET', '/api/docs/33', {'file_group': DOC_FG, 'doc': {'page_count': 9, 'subject': 'Water'}})
+    api.get('/api/docs/33/sections').mock(return_value=Response(404, json={}))
     text = await server.get_file(33, kind='doc')
     assert 'Pages: 9' in text and 'Subject: Water' in text
     assert docs.calls.last.request.url.params['skip_viewed'] == 'true'
@@ -149,9 +150,164 @@ async def test_read_content_archive_text(api):
     text_route(api, '/media/archive/example.com/2024-01-01-rain.html', '<html><body><p>From HTML</p></body></html>')
     assert await server.read_content(22) == 'From HTML'
 
+    # Not a video, an archived page or a document (or the WROLPi is too old to serve document text).
     api.get('/api/videos/33/captions').mock(return_value=Response(404, json={}))
     api.get('/api/archive/33').mock(return_value=Response(404, json={}))
-    assert 'only videos with captions and archived pages' in await server.read_content(33)
+    api.get('/api/docs/33/sections').mock(return_value=Response(404, json={}))
+    assert 'only videos with captions, archived pages and documents' in await server.read_content(33)
+
+
+def _not_video_or_archive(api, file_group_id: int):
+    api.get(f'/api/videos/{file_group_id}/captions').mock(return_value=Response(404, json={}))
+    api.get(f'/api/archive/{file_group_id}').mock(return_value=Response(404, json={}))
+
+
+def _section(ordinal: int, content: str, label: str = None, kind: str = 'pdf_page') -> dict:
+    label = label or (f'Page {ordinal}' if kind == 'pdf_page' else None)
+    return {'ordinal': ordinal, 'label': label, 'kind': kind, 'size': len(content), 'content': content}
+
+
+def _outline(*sections: dict) -> dict:
+    sections = [{k: v for k, v in i.items() if k != 'content'} for i in sections]
+    return {'sections': sections, 'total_size': sum(i['size'] for i in sections)}
+
+
+async def test_read_content_short_doc(api):
+    """A document which fits in one window is returned whole by the first call."""
+    _not_video_or_archive(api, 33)
+    pages = [_section(1, 'First page.'), _section(2, 'Second page.')]
+    json_route(api, 'GET', '/api/docs/33/sections', _outline(*pages))
+    read = json_route(api, 'GET', '/api/docs/33/sections/1', {'sections': pages, 'next_ordinal': None})
+
+    text = await server.read_content(33)
+    assert text == '--- Page 1 ---\nFirst page.\n\n--- Page 2 ---\nSecond page.\n\n[End of the document.]'
+    assert read.calls.last.request.url.params['max_size'] == str(server.render.MAX_CONTENT_CHARS)
+
+
+async def test_read_content_long_doc_outline(api):
+    """A long document is not read by the first call: its outline says what there is to read, and how."""
+    _not_video_or_archive(api, 44)
+    big = 'x' * 40_000
+    json_route(api, 'GET', '/api/docs/44/sections', _outline(
+        _section(0, 'cover', 'Cover', 'epub_spine'),
+        _section(1, big, 'Chapter 1', 'epub_spine'),
+        # A chapter which the EPUB split into several files is one line.
+        _section(2, big, 'Chapter 2', 'epub_spine'),
+        _section(3, big, 'Chapter 2', 'epub_spine'),
+        _section(4, 'the end', None, 'epub_spine'),
+    ))
+    text = await server.read_content(44)
+    assert '5 sections, 120,012 characters' in text
+    assert 'section=0: Cover (5 characters)' in text
+    assert 'section=1: Chapter 1 (40,000 characters)' in text
+    assert 'section=2 to 3: Chapter 2 (80,000 characters)' in text
+    assert 'section=4: Untitled (7 characters)' in text
+    assert 'read_content(file_group_id=44, section=' in text and 'query=' in text
+
+    # The pages of a PDF are not listed one by one.
+    _not_video_or_archive(api, 33)
+    json_route(api, 'GET', '/api/docs/33/sections', _outline(
+        *[_section(i, 'y' * 1000) for i in list(range(1, 4)) + list(range(5, 101))]))
+    text = await server.read_content(33)
+    assert '99 pages with text, 99,000 characters' in text
+    assert 'Pages with text: 1-3, 5-100' in text
+    assert 'Page 7' not in text
+    assert 'section=<page number>' in text
+
+    # A scanned PDF.
+    _not_video_or_archive(api, 55)
+    json_route(api, 'GET', '/api/docs/55/sections', {'sections': [], 'total_size': 0})
+    assert 'has no readable text' in await server.read_content(55)
+
+
+async def test_read_content_doc_section(api):
+    """Reading from a section returns whole sections, and says where to continue."""
+    pages = [_section(7, 'Seven.'), _section(8, 'Eight.')]
+    read = json_route(api, 'GET', '/api/docs/33/sections/7', {'sections': pages, 'next_ordinal': 10})
+    text = await server.read_content(33, section=7)
+    assert text == ('--- Page 7 ---\nSeven.\n\n--- Page 8 ---\nEight.\n\n'
+                    '[Pages 7-8. Continue with read_content(file_group_id=33, section=10).]')
+    assert read.calls.last.request.url.params['max_size'] == str(server.render.MAX_CONTENT_CHARS)
+
+    chapters = [_section(2, 'Two.', 'Chapter 2', 'epub_spine'), _section(3, 'Three.', None, 'epub_spine')]
+    json_route(api, 'GET', '/api/docs/44/sections/2', {'sections': chapters, 'next_ordinal': None})
+    assert await server.read_content(44, section=2) == \
+           '--- Section 2: Chapter 2 ---\nTwo.\n\n--- Section 3 ---\nThree.\n\n[End of the document.]'
+
+    json_route(api, 'GET', '/api/docs/33/sections/500', {'sections': [], 'next_ordinal': None})
+    assert 'No section 500 or later' in await server.read_content(33, section=500)
+
+    api.get('/api/docs/99/sections/1').mock(return_value=Response(400, json={}))
+    assert 'No document has ID 99' in await server.read_content(99, section=1)
+
+
+async def test_read_content_doc_section_larger_than_a_window(api):
+    """A section which does not fit in one window is continued with an offset into that section."""
+    size = server.render.MAX_CONTENT_CHARS
+    chapter = _section(5, 'a' * size + 'b' * 10, 'Chapter 1', 'epub_spine')
+    read = json_route(api, 'GET', '/api/docs/44/sections/5', {'sections': [chapter], 'next_ordinal': 6})
+
+    text = await server.read_content(44, section=5)
+    assert text.startswith('--- Section 5: Chapter 1 ---\naaa')
+    assert 'bbb' not in text
+    assert f'read_content(file_group_id=44, section=5, offset={size})' in text
+
+    text = await server.read_content(44, section=5, offset=size)
+    assert text.startswith('bbbbbbbbbb\n')
+    assert text.endswith('[End of section 5. Continue with read_content(file_group_id=44, section=6).]')
+    # Only the one section is fetched to continue it.
+    assert read.calls.last.request.url.params['max_size'] == '1'
+
+
+async def test_read_content_doc_without_sections(api):
+    """A document which the WROLPi did not split (DOCX, ODT) is read as its indexed text."""
+    _not_video_or_archive(api, 66)
+    letter = _section(0, 'Dear reader.', None, 'text')
+    json_route(api, 'GET', '/api/docs/66/sections', _outline(letter))
+    json_route(api, 'GET', '/api/docs/66/sections/0', {'sections': [letter], 'next_ordinal': None})
+    assert await server.read_content(66) == 'Dear reader.\n\n[End of the document.]'
+
+
+async def test_read_content_doc_query(api):
+    """A query searches inside one document and points at the sections to read."""
+    search = json_route(api, 'POST', '/api/docs/33/sections/search', {'totals': {'sections': 31}, 'sections': [
+        {'ordinal': 212, 'label': 'Page 212', 'kind': 'pdf_page',
+         'snippet': '…store [[WROLPI_HL]]water[[/WROLPI_HL]] in\nfood-grade   barrels…'},
+        {'ordinal': 3, 'label': 'Chapter 1', 'kind': 'epub_spine', 'snippet': 'clean [[WROLPI_HL]]water[[/WROLPI_HL]]'},
+    ]})
+    text = await server.read_content(33, query='water')
+    assert json.loads(search.calls.last.request.content) == {'search_str': 'water', 'limit': 20}
+    assert '2 of 31 matching sections' in text
+    assert '- section=212 (Page 212): …store **water** in food-grade barrels…' in text
+    assert '- section=3 (Chapter 1): clean **water**' in text
+    assert 'read_content(file_group_id=33, section=' in text
+
+    json_route(api, 'POST', '/api/docs/33/sections/search', {'totals': {'sections': 0}, 'sections': []})
+    assert 'No section of document 33 matches' in await server.read_content(33, query='xyzzy')
+
+    api.post('/api/docs/99/sections/search').mock(return_value=Response(400, json={}))
+    assert 'No document has ID 99' in await server.read_content(99, query='water')
+
+
+async def test_get_file_doc_length(api):
+    """A document's details say how much there is to read."""
+    json_route(api, 'GET', '/api/docs/33', {'file_group': DOC_FG, 'doc': {'page_count': 9}})
+    json_route(api, 'GET', '/api/docs/33/sections', _outline(_section(1, 'a' * 1500), _section(2, 'b' * 500)))
+    text = await server.get_file(33, kind='doc')
+    assert 'Text: 2 pages with text, 2,000 characters (read_content)' in text
+
+    # A WROLPi which does not serve document text yet.
+    api.get('/api/docs/33/sections').mock(return_value=Response(404, json={}))
+    assert 'Text:' not in await server.get_file(33, kind='doc')
+
+
+async def test_search_files_doc_section_hint(api):
+    """A deep search says which section of a document matched, so it can be read directly."""
+    hit = dict(DOC_FG, section_hint={'kind': 'pdf_page', 'ordinal': 12, 'label': 'Page 12',
+                                     'snippet': 'a [[WROLPI_HL]]cistern[[/WROLPI_HL]]'})
+    json_route(api, 'POST', '/api/files/search', {'file_groups': [hit], 'totals': {'file_groups': 1}})
+    text = await server.search_files(query='cistern', deep=True)
+    assert 'Best match: section=12 (Page 12): a **cistern**' in text
 
 
 async def test_zim_tools(api):

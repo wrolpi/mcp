@@ -38,7 +38,7 @@ mcp = MCPServer(
         'WROLPi is an offline digital library containing videos, archived web pages, ebooks, Zim '
         'encyclopedias (Wikipedia, etc.), maps, and documents. '
         'Use search_files to find content of any kind, get_file for details, and read_content '
-        'for captions, page text, or comments. '
+        'for captions, page text, the text of documents and ebooks, or comments. '
         'IMPORTANT: When presenting results to the user, ALWAYS include the "LINK" for every '
         'item. Never use the "Source URL"; only use the local WROLPi LINK. '
         'When calling tools, use the top-level ID (FileGroup ID).'
@@ -267,21 +267,34 @@ async def get_file(file_group_id: int, kind: str | None = None) -> str:
         return f'No video, archived page, or document has ID {file_group_id}. Use search_files to find IDs.'
     item = render.format_file_group(fg, description_length=render.DETAIL_DESCRIPTION_LENGTH, detail=True,
                                     include_url=found_kind == 'archive', doc=data.get('doc'))
+    if found_kind == 'doc':
+        # None from a WROLPi which does not serve document text yet.
+        outline = await _get_or_none(f'/api/docs/{file_group_id}/sections')
+        if outline is not None:
+            length = render.doc_length(outline)
+            item['text'] = f'{length} (read_content)' if length else 'none readable'
     if found_kind == 'archive' and data.get('history'):
         item['history'] = data['history']
     return render.render_item(item)
 
 
 @tool
-async def read_content(file_group_id: int, part: str = 'text', offset: int = 0) -> str:
-    """Read what an item says: a video's captions or an archived page's text (part="text"), or a video's
-    comments (part="comments").  Long content is returned in windows; continue with the offset the
-    result gives you.
+async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, section: int | None = None,
+                       query: str | None = None) -> str:
+    """Read what an item says: a video's captions, an archived page's text, or the text of a document or
+    ebook (part="text"), or a video's comments (part="comments").  Long content is returned in windows;
+    continue the way the result tells you.
+
+    A short document is returned whole.  A long document (PDF, EPUB) returns its outline instead: read it
+    from a section, or search inside it with query.
 
     Args:
         file_group_id: The ID from search results.
         part: "text" (default) or "comments".
         offset: Character offset to continue reading from.
+        section: Documents only: where to start reading, a PDF's page number or an EPUB's section number from
+            its outline.  That section and as many of the following as fit are returned.
+        query: Documents only: search inside this one document for the sections which match these words.
     """
     if part not in ('text', 'comments'):
         return 'part must be "text" or "comments".'
@@ -290,6 +303,9 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0) 
         data = await _get_or_none(f'/api/videos/{file_group_id}/comments')
         text = render.format_comments((data or {}).get('comments'))
         return page_text(text, offset) if text else f'No comments available for item {file_group_id}.'
+
+    if query or section is not None:
+        return await _read_doc(file_group_id, section, offset, query)
 
     captions = await _get_or_none(f'/api/videos/{file_group_id}/captions')
     if captions is not None:
@@ -306,8 +322,47 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0) 
             return page_text(text, offset)
         return f'Archived page {file_group_id} has no readable text.'
 
-    return (f'No text available for item {file_group_id}: only videos with captions and archived pages can be'
-            f' read. Use get_file for its details and LINK.')
+    outline = await _get_or_none(f'/api/docs/{file_group_id}/sections')
+    if outline is not None:
+        sections = outline.get('sections') or []
+        if not sections:
+            return (f'Document {file_group_id} has no readable text: it may be scanned images, or too large for'
+                    f' the WROLPi to have indexed. Use get_file for its details and LINK.')
+        if (outline.get('total_size') or 0) > render.MAX_CONTENT_CHARS and not offset:
+            return render.render_doc_outline(file_group_id, outline)
+        return await _read_doc(file_group_id, sections[0]['ordinal'], offset)
+
+    return (f'No text available for item {file_group_id}: only videos with captions, archived pages and'
+            f' documents can be read. Use get_file for its details and LINK.')
+
+
+DOC_SEARCH_LIMIT = 20
+
+
+async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, query: str | None = None) -> str:
+    """Read a document from a section, or search inside it."""
+    not_a_doc = (f'No document has ID {file_group_id}: section and query are only for documents (PDF, EPUB).'
+                 f' Use search_files to find IDs.')
+    if query:
+        try:
+            data = await api_post(f'/api/docs/{file_group_id}/sections/search',
+                                  json=dict(search_str=query, limit=DOC_SEARCH_LIMIT))
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (400, 404):
+                return not_a_doc
+            raise
+        return render.render_doc_search(file_group_id, query, data)
+
+    offset = _offset(offset)
+    # A section is continued alone; otherwise as many whole sections as fit in one window.
+    max_size = 1 if offset else render.MAX_CONTENT_CHARS
+    data = await _get_or_none(f'/api/docs/{file_group_id}/sections/{int(section)}', params=dict(max_size=max_size))
+    if data is None:
+        return not_a_doc
+    if not data.get('sections'):
+        return (f'No section {section} or later in document {file_group_id}. Call read_content without section'
+                f' to see what it has.')
+    return render.render_doc_sections(file_group_id, data, offset)
 
 
 async def _read_archive_text(fg: dict) -> str | None:
