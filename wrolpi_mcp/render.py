@@ -164,6 +164,8 @@ def format_file_group(fg: dict, description_length: int = LISTING_DESCRIPTION_LE
         result['language'] = doc.get('language')
         result['pages'] = doc.get('page_count')
         result['description'] = truncate(doc.get('description'), description_length)
+        if hint := fg.get('section_hint'):
+            result['best_match'] = format_section_match(hint)
 
     return {k: v for k, v in result.items() if v is not None}
 
@@ -182,15 +184,17 @@ _FIELD_LABELS = (
     ('subject', 'Subject'),
     ('language', 'Language'),
     ('pages', 'Pages'),
+    ('text', 'Text'),
     ('url', 'Source URL'),
     ('headline', 'Headline'),
+    ('best_match', 'Best match'),
     ('description', 'Description'),
 )
 
 _KIND_HINTS = {
     'video': 'use this for get_file, read_content (captions/comments)',
     'archive': 'use this for get_file, read_content (page text)',
-    'doc': 'use this for get_file',
+    'doc': 'use this for get_file, read_content (document text)',
 }
 
 
@@ -331,3 +335,151 @@ def format_size(size) -> str:
     if size >= 1024 ** 2:
         return f'{size / 1024 ** 2:,.1f} MB'
     return f'{size:,} B'
+
+
+# ---------------------------------------------------------------------------
+# Document text: the sections (PDF pages, EPUB spine items) of a doc
+# ---------------------------------------------------------------------------
+
+PDF_PAGE = 'pdf_page'
+# The one section of a document which the WROLPi did not split: its indexed text.
+TEXT_SECTION = 'text'
+SEARCH_HIGHLIGHT = ('[[WROLPI_HL]]', '[[/WROLPI_HL]]')
+
+
+def _is_pdf(sections: list) -> bool:
+    return bool(sections) and all(i.get('kind') == PDF_PAGE for i in sections)
+
+
+def _ranges(numbers: list) -> str:
+    """Numbers in order as ranges: [1, 2, 3, 5] is "1-3, 5"."""
+    runs = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
+
+
+def doc_length(outline: dict) -> Optional[str]:
+    """How much text a document has, from its outline: "212 pages with text, 480,000 characters"."""
+    sections = outline.get('sections') or []
+    if not sections:
+        return None
+    size = f'{outline.get("total_size") or 0:,} characters'
+    if _is_pdf(sections):
+        return f'{len(sections)} pages with text, {size}'
+    if len(sections) == 1 and sections[0].get('kind') == TEXT_SECTION:
+        return size
+    return f'{len(sections)} sections, {size}'
+
+
+def render_doc_outline(file_group_id: int, outline: dict) -> str:
+    """What there is to read in a document too long for one window, and how to read it."""
+    sections = outline.get('sections') or []
+    parts = [f'Document {file_group_id} is too long to read at once: {doc_length(outline)}.']
+    if _is_pdf(sections):
+        parts.append(f'Pages with text: {_ranges([i["ordinal"] for i in sections])}')
+        section_arg = 'section=<page number>'
+    else:
+        # An EPUB often splits one chapter into several files which share its label: one line per chapter.
+        chapters = []
+        for section in sections:
+            label = section.get('label')
+            if chapters and label and chapters[-1]['label'] == label:
+                chapters[-1]['last'] = section['ordinal']
+                chapters[-1]['size'] += section.get('size') or 0
+            else:
+                chapters.append(dict(label=label, first=section['ordinal'], last=section['ordinal'],
+                                     size=section.get('size') or 0))
+        for chapter in chapters:
+            # `section` takes one number: a chapter of several sections is read from its first.
+            where = f'section={chapter["first"]}' if chapter['first'] == chapter['last'] \
+                else f'Sections {chapter["first"]}-{chapter["last"]} (section={chapter["first"]})'
+            parts.append(f'{where}: {chapter["label"] or "Untitled"} ({chapter["size"]:,} characters)')
+        section_arg = 'section=<number>'
+    parts.append(f'Read with read_content(file_group_id={file_group_id}, {section_arg}): it returns that section'
+                 f' and as many of the following as fit, and says where to continue.  Find a passage with'
+                 f' read_content(file_group_id={file_group_id}, query="words").')
+    return '\n'.join(parts)
+
+
+def _section_header(section: dict) -> Optional[str]:
+    kind, ordinal, label = section.get('kind'), section.get('ordinal'), section.get('label')
+    if kind == TEXT_SECTION:
+        return None
+    if kind == PDF_PAGE:
+        return f'--- Page {ordinal} ---'
+    return f'--- Section {ordinal}: {label} ---' if label else f'--- Section {ordinal} ---'
+
+
+def render_doc_sections(file_group_id: int, data: dict, offset: int = 0,
+                        max_chars: int = MAX_CONTENT_CHARS) -> str:
+    """The text of the sections one read returned, ending with how to continue (never silent truncation).
+
+    A section larger than one window is returned alone, a window at a time, continued by `offset`."""
+    sections = data.get('sections') or []
+    next_ordinal = data.get('next_ordinal')
+    call = f'read_content(file_group_id={file_group_id}, section='
+    after = f'Continue with {call}{next_ordinal}).' if next_ordinal is not None else None
+
+    first = sections[0]
+    content = first.get('content') or ''
+    if offset or len(content) > max_chars:
+        ordinal = first['ordinal']
+        if offset >= len(content):
+            return f'[No more content in section {ordinal}; it is {len(content):,} characters long.' \
+                   f'{" " + after if after else ""}]'
+        parts = [content[offset:offset + max_chars]]
+        if not offset and (header := _section_header(first)):
+            parts.insert(0, header)
+        text = '\n'.join(parts)
+        if offset + max_chars < len(content):
+            return (f'{text}\n\n[Truncated: characters {offset:,}-{offset + max_chars:,} of the {len(content):,} of'
+                    f' section {ordinal}. Continue with {call}{ordinal}, offset={offset + max_chars}).]')
+        if after:
+            return f'{text}\n\n[End of section {ordinal}. {after}]'
+        return f'{text}\n\n[End of the document.]'
+
+    # The read fits the text of the sections in a window, but not their headers: many short pages would render
+    # far longer.  Sections past the window are left for the next read.
+    parts, shown, size = [], [], 0
+    for section in sections:
+        header = _section_header(section)
+        part = f'{header}\n{section.get("content") or ""}' if header else section.get('content') or ''
+        if shown and size + len(part) > max_chars:
+            after = f'Continue with {call}{section["ordinal"]}).'
+            break
+        parts.append(part)
+        shown.append(section)
+        size += len(part) + 2
+    sections = shown
+    if after:
+        noun = 'Page' if _is_pdf(sections) else 'Section'
+        read = _ranges([i['ordinal'] for i in sections]) if len(sections) > 1 else sections[0]['ordinal']
+        parts.append(f'[{noun}{"s" if len(sections) > 1 else ""} {read}. {after}]')
+    else:
+        parts.append('[End of the document.]')
+    return '\n\n'.join(parts)
+
+
+def format_section_match(match: dict) -> str:
+    """One section which matched a search: where it is, and the words around the match."""
+    snippet = match.get('snippet') or ''
+    for marker in SEARCH_HIGHLIGHT:
+        snippet = snippet.replace(marker, '**')
+    snippet = ' '.join(snippet.split())
+    label = f' ({match["label"]})' if match.get('label') else ''
+    return f'section={match.get("ordinal")}{label}: {snippet}'
+
+
+def render_doc_search(file_group_id: int, query: str, data: dict) -> str:
+    matches = data.get('sections') or []
+    if not matches:
+        return f'No section of document {file_group_id} matches "{query}". Try fewer or different words.'
+    total = (data.get('totals') or {}).get('sections') or len(matches)
+    parts = [f'{len(matches)} of {total} matching sections of document {file_group_id}, the best first:']
+    parts.extend(f'- {format_section_match(i)}' for i in matches)
+    parts.append(f'Read one with read_content(file_group_id={file_group_id}, section=<number>).')
+    return '\n'.join(parts)
