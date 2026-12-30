@@ -291,7 +291,8 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, 
     Args:
         file_group_id: The ID from search results.
         part: "text" (default) or "comments".
-        offset: Character offset to continue reading from.
+        offset: Character offset to continue reading from.  In a document it counts within the section given
+            (it is ignored without section, unless the document is a single section).
         section: Documents only: where to start reading, a PDF's page number or an EPUB's section number from
             its outline.  That section and as many of the following as fit are returned.
         query: Documents only: search inside this one document for the sections which match these words.
@@ -328,9 +329,13 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, 
         if not sections:
             return (f'Document {file_group_id} has no readable text: it may be scanned images, or too large for'
                     f' the WROLPi to have indexed. Use get_file for its details and LINK.')
-        if (outline.get('total_size') or 0) > render.MAX_CONTENT_CHARS and not offset:
+        if len(sections) == 1:
+            # The one section is the document, so an offset into it is an offset into the document.
+            return await _read_doc(file_group_id, sections[0]['ordinal'], offset)
+        # An offset counts within a section, so without a section there is nothing for it to continue.
+        if (outline.get('total_size') or 0) > render.MAX_CONTENT_CHARS:
             return render.render_doc_outline(file_group_id, outline)
-        return await _read_doc(file_group_id, sections[0]['ordinal'], offset)
+        return await _read_doc(file_group_id, sections[0]['ordinal'])
 
     return (f'No text available for item {file_group_id}: only videos with captions, archived pages and'
             f' documents can be read. Use get_file for its details and LINK.')
@@ -343,22 +348,24 @@ async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, qu
     """Read a document from a section, or search inside it."""
     not_a_doc = (f'No document has ID {file_group_id}: section and query are only for documents (PDF, EPUB).'
                  f' Use search_files to find IDs.')
-    if query:
-        try:
+    # A WROLPi answers 400 for an ID which is not a document; 404 means it does not have these routes.
+    no_routes = (f'This WROLPi does not serve the text of documents (it needs an upgrade). Use get_file for the'
+                 f' details and LINK of item {file_group_id}.')
+    offset = _offset(offset)
+    try:
+        if query:
             data = await api_post(f'/api/docs/{file_group_id}/sections/search',
                                   json=dict(search_str=query, limit=DOC_SEARCH_LIMIT))
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code in (400, 404):
-                return not_a_doc
-            raise
-        return render.render_doc_search(file_group_id, query, data)
-
-    offset = _offset(offset)
-    # A section is continued alone; otherwise as many whole sections as fit in one window.
-    max_size = 1 if offset else render.MAX_CONTENT_CHARS
-    data = await _get_or_none(f'/api/docs/{file_group_id}/sections/{int(section)}', params=dict(max_size=max_size))
-    if data is None:
-        return not_a_doc
+            return render.render_doc_search(file_group_id, query, data)
+        # A section is continued alone; otherwise as many whole sections as fit in one window.
+        max_size = 1 if offset else render.MAX_CONTENT_CHARS
+        data = await api_get(f'/api/docs/{file_group_id}/sections/{section}', params=dict(max_size=max_size))
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 400:
+            return not_a_doc
+        if e.response.status_code == 404:
+            return no_routes
+        raise
     if not data.get('sections'):
         return (f'No section {section} or later in document {file_group_id}. Call read_content without section'
                 f' to see what it has.')

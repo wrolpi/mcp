@@ -183,6 +183,10 @@ async def test_read_content_short_doc(api):
     assert text == '--- Page 1 ---\nFirst page.\n\n--- Page 2 ---\nSecond page.\n\n[End of the document.]'
     assert read.calls.last.request.url.params['max_size'] == str(server.render.MAX_CONTENT_CHARS)
 
+    # An offset counts within a section: without a section the document is still returned whole.
+    assert await server.read_content(33, offset=5) == text
+    assert read.calls.last.request.url.params['max_size'] == str(server.render.MAX_CONTENT_CHARS)
+
 
 async def test_read_content_long_doc_outline(api):
     """A long document is not read by the first call: its outline says what there is to read, and how."""
@@ -200,9 +204,12 @@ async def test_read_content_long_doc_outline(api):
     assert '5 sections, 120,012 characters' in text
     assert 'section=0: Cover (5 characters)' in text
     assert 'section=1: Chapter 1 (40,000 characters)' in text
-    assert 'section=2 to 3: Chapter 2 (80,000 characters)' in text
+    # `section` takes one number, so a range is not written as one.
+    assert 'Sections 2-3 (section=2): Chapter 2 (80,000 characters)' in text
     assert 'section=4: Untitled (7 characters)' in text
     assert 'read_content(file_group_id=44, section=' in text and 'query=' in text
+    # An offset without a section does not skip the outline.
+    assert await server.read_content(44, offset=100) == text
 
     # The pages of a PDF are not listed one by one.
     _not_video_or_archive(api, 33)
@@ -240,6 +247,26 @@ async def test_read_content_doc_section(api):
     api.get('/api/docs/99/sections/1').mock(return_value=Response(400, json={}))
     assert 'No document has ID 99' in await server.read_content(99, section=1)
 
+    # An older WROLPi does not have the route: the ID may well be a document.
+    api.get('/api/docs/98/sections/1').mock(return_value=Response(404, json={}))
+    text = await server.read_content(98, section=1)
+    assert 'No document has ID' not in text
+    assert 'does not serve the text of documents' in text and 'get_file' in text
+
+
+async def test_read_content_doc_many_short_sections(api):
+    """The headers of many short pages do not make a read longer than one window: the rest is left for the next
+    read, which continues at the first page not shown."""
+    size = server.render.MAX_CONTENT_CHARS
+    pages = [_section(i, 'y' * 10) for i in range(1, size // 10 + 1)]
+    json_route(api, 'GET', '/api/docs/33/sections/1', {'sections': pages, 'next_ordinal': None})
+    text = await server.read_content(33, section=1)
+    assert len(text) < size + 200
+    assert '[End of the document.]' not in text
+    last = int(text.rsplit('--- Page ', 1)[1].split(' ')[0])
+    assert 1 < last < len(pages)
+    assert text.endswith(f'[Pages 1-{last}. Continue with read_content(file_group_id=33, section={last + 1}).]')
+
 
 async def test_read_content_doc_section_larger_than_a_window(api):
     """A section which does not fit in one window is continued with an offset into that section."""
@@ -267,6 +294,17 @@ async def test_read_content_doc_without_sections(api):
     json_route(api, 'GET', '/api/docs/66/sections/0', {'sections': [letter], 'next_ordinal': None})
     assert await server.read_content(66) == 'Dear reader.\n\n[End of the document.]'
 
+    # A long one has nothing to outline: it is read a window at a time, by an offset into the document.
+    size = server.render.MAX_CONTENT_CHARS
+    _not_video_or_archive(api, 67)
+    report = _section(0, 'a' * size + 'b' * 10, None, 'text')
+    json_route(api, 'GET', '/api/docs/67/sections', _outline(report))
+    json_route(api, 'GET', '/api/docs/67/sections/0', {'sections': [report], 'next_ordinal': None})
+    text = await server.read_content(67)
+    assert text.startswith('aaa') and 'too long to read at once' not in text
+    assert f'read_content(file_group_id=67, section=0, offset={size})' in text
+    assert (await server.read_content(67, offset=size)).startswith('bbbbbbbbbb\n')
+
 
 async def test_read_content_doc_query(api):
     """A query searches inside one document and points at the sections to read."""
@@ -283,10 +321,14 @@ async def test_read_content_doc_query(api):
     assert 'read_content(file_group_id=33, section=' in text
 
     json_route(api, 'POST', '/api/docs/33/sections/search', {'totals': {'sections': 0}, 'sections': []})
-    assert 'No section of document 33 matches' in await server.read_content(33, query='xyzzy')
+    text = await server.read_content(33, query='xyzzy')
+    assert 'No section of document 33 matches' in text and 'can be searched' not in text
 
     api.post('/api/docs/99/sections/search').mock(return_value=Response(400, json={}))
     assert 'No document has ID 99' in await server.read_content(99, query='water')
+
+    api.post('/api/docs/98/sections/search').mock(return_value=Response(404, json={}))
+    assert 'does not serve the text of documents' in await server.read_content(98, query='water')
 
 
 async def test_get_file_doc_length(api):

@@ -394,9 +394,10 @@ def render_doc_outline(file_group_id: int, outline: dict) -> str:
                 chapters.append(dict(label=label, first=section['ordinal'], last=section['ordinal'],
                                      size=section.get('size') or 0))
         for chapter in chapters:
-            where = chapter['first'] if chapter['first'] == chapter['last'] \
-                else f'{chapter["first"]} to {chapter["last"]}'
-            parts.append(f'section={where}: {chapter["label"] or "Untitled"} ({chapter["size"]:,} characters)')
+            # `section` takes one number: a chapter of several sections is read from its first.
+            where = f'section={chapter["first"]}' if chapter['first'] == chapter['last'] \
+                else f'Sections {chapter["first"]}-{chapter["last"]} (section={chapter["first"]})'
+            parts.append(f'{where}: {chapter["label"] or "Untitled"} ({chapter["size"]:,} characters)')
         section_arg = 'section=<number>'
     parts.append(f'Read with read_content(file_group_id={file_group_id}, {section_arg}): it returns that section'
                  f' and as many of the following as fit, and says where to continue.  Find a passage with'
@@ -441,10 +442,19 @@ def render_doc_sections(file_group_id: int, data: dict, offset: int = 0,
             return f'{text}\n\n[End of section {ordinal}. {after}]'
         return f'{text}\n\n[End of the document.]'
 
-    parts = []
+    # The read fits the text of the sections in a window, but not their headers: many short pages would render
+    # far longer.  Sections past the window are left for the next read.
+    parts, shown, size = [], [], 0
     for section in sections:
         header = _section_header(section)
-        parts.append(f'{header}\n{section.get("content") or ""}' if header else section.get('content') or '')
+        part = f'{header}\n{section.get("content") or ""}' if header else section.get('content') or ''
+        if shown and size + len(part) > max_chars:
+            after = f'Continue with {call}{section["ordinal"]}).'
+            break
+        parts.append(part)
+        shown.append(section)
+        size += len(part) + 2
+    sections = shown
     if after:
         noun = 'Page' if _is_pdf(sections) else 'Section'
         read = _ranges([i['ordinal'] for i in sections]) if len(sections) > 1 else sections[0]['ordinal']
@@ -467,8 +477,7 @@ def format_section_match(match: dict) -> str:
 def render_doc_search(file_group_id: int, query: str, data: dict) -> str:
     matches = data.get('sections') or []
     if not matches:
-        return (f'No section of document {file_group_id} matches "{query}". Try fewer or different words; only'
-                f' PDFs and EPUBs can be searched inside.')
+        return f'No section of document {file_group_id} matches "{query}". Try fewer or different words.'
     total = (data.get('totals') or {}).get('sections') or len(matches)
     parts = [f'{len(matches)} of {total} matching sections of document {file_group_id}, the best first:']
     parts.extend(f'- {format_section_match(i)}' for i in matches)
